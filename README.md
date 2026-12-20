@@ -1,8 +1,8 @@
 # Desk Buddy Arcade
 
-Three small games on an ESP32-S3, all played with a single touch pad. A colour screen shows the game, and a second screen shows your score, your best score and a face that reacts to how you play.
+Three small games and a Spotify display on an ESP32-S3, all controlled with a single touch pad. A colour screen shows the game or the song that is playing, and a second screen shows your score or a face whose mood follows the music.
 
-It needs no Wi-Fi, no account and no setup: wire it, upload it, play.
+The games need no Wi-Fi, no account and no setup: wire it, upload it, play. [Spotify mode](#spotify-mode) is optional and takes a few minutes to set up.
 
 ![The menu and the three games on the colour screen](docs/tft-screens.png)
 
@@ -14,6 +14,7 @@ It needs no Wi-Fi, no account and no setup: wire it, upload it, play.
 
 - [Games](#games)
 - [Controls](#controls)
+- [Spotify mode](#spotify-mode)
 - [Hardware](#hardware)
 - [Wiring](#wiring)
 - [Build and upload](#build-and-upload)
@@ -41,20 +42,66 @@ There is one touch pad. A short tap and a long hold do different things.
 
 | Where | Tap | Hold |
 |---|---|---|
-| Menu | Next game | Play the chosen game (0.7 s, a bar fills up) |
+| Menu | Next card | Open the chosen card (0.7 s, a bar fills up) |
 | In a game | Flap, jump or drop | Back to the menu (1.3 s) |
+| In Spotify mode | Nothing | Back to the menu (1.3 s) |
 
 Notes:
 
-- In the menu, only a quick tap changes the game. A hold released early does nothing.
+- The menu is a row of cards that slides round in a loop. Only a quick tap moves it; a hold released early does nothing.
 - The touch that begins a hold also counts as one tap in the game.
 - Leaving a game part-way through drops that run's score.
+
+## Spotify mode
+
+Pick **SPOTIFY** in the menu and the board joins your Wi-Fi and shows what is playing on your Spotify account. The audio keeps playing on your phone or laptop; the board only reads the playback state.
+
+| Screen | Shows |
+|---|---|
+| TFT | Album cover, song title, artist, play or pause state, and a progress bar coloured from the cover. With no music, a clock and the date. |
+| OLED | A face whose mood is picked from the cover's colour and the title. It reacts to new songs, looks around now and then, and sleeps when nothing is playing. |
+
+Things to know:
+
+- **The board restarts** when you enter or leave Spotify mode. That takes a second or two. It lets each mode use all of the memory.
+- **It remembers the mode.** After a power cut it starts in the mode it was in. Hold the touch pad to go back to the arcade.
+- **Without setup**, the card says "Needs setup" and the games work as normal.
+
+### Setting it up
+
+You need a **Spotify Premium** account (Spotify requires it for the owner of a developer app), a **2.4 GHz** Wi-Fi network, and Python 3 on your computer.
+
+1. **Create a Spotify app.** Open the [Spotify developer dashboard](https://developer.spotify.com/dashboard), create an app with any name, and add this redirect URI exactly:
+   ```
+   http://127.0.0.1:8888/callback
+   ```
+   Select **Web API** if asked. Note the app's **Client ID** and **Client secret**.
+2. **Get a refresh token.** From the project folder, run the login script. It needs no extra Python packages:
+   ```
+   python3 tools/get_spotify_token.py
+   ```
+   Paste the Client ID and secret when asked, approve in the browser, and the script prints a **refresh token**.
+3. **Add your secrets.** Copy the template, then fill in the copy:
+   ```
+   cp src/secrets.example.h src/secrets.h
+   ```
+   | Value | What to enter |
+   |---|---|
+   | `WIFI_SSID`, `WIFI_PASS` | Your 2.4 GHz Wi-Fi name and password |
+   | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | From the Spotify app you created |
+   | `SPOTIFY_REFRESH_TOKEN` | Printed by the login script |
+4. **Set your time zone** for the idle clock: `TZ_INFO` near the top of `src/spotify_mode.h`. The default is Asia/Dhaka (`"<+06>-6"`). The format reverses the sign, so UTC+6 is written `-6`; India is `"IST-5:30"`, UTC is `"UTC0"`.
+5. **Upload** again. The SPOTIFY card now says "Now playing".
+
+> **Keep these private.** `src/secrets.h` is listed in `.gitignore`, so Git skips it. Uploading files through the GitHub website does not apply `.gitignore`, so never drag this file in. The compiled firmware in `.pio/` contains the same values; do not share it either.
+
+If a secret is ever exposed, reset the client secret in the Spotify dashboard, run the login script again, and change your Wi-Fi password if that was exposed too.
 
 ## Hardware
 
 | Part | Notes |
 |---|---|
-| ESP32-S3 dev board (ESP32-S3-DevKitC-1 or similar) | Two processor cores are used: one per screen |
+| ESP32-S3 dev board (ESP32-S3-DevKitC-1 or similar) | Two processor cores are used in the games: one per screen |
 | 2.4" TFT, ILI9341, SPI, 240 × 320 | The touch pins on the module are not used |
 | 1.3" OLED, 128 × 64, I2C | SSD1306 driver in the code. Some 1.3" modules use SH1106; see [Troubleshooting](#troubleshooting). |
 | TTP223 capacitive touch pad | Its output goes high while touched |
@@ -113,11 +160,13 @@ You need [VS Code](https://code.visualstudio.com/) with the **PlatformIO IDE** e
 1. Clone this repository, or download it as a ZIP, and open the folder in VS Code.
 2. Connect the board through the USB-C port labelled **UART** or **COM**.
 3. Click the **Upload** arrow in the PlatformIO status bar. The libraries are installed on the first build.
-4. The menu appears on the TFT. Tap to choose a game, hold to play.
+4. The menu appears on the TFT. Tap to choose a card, hold to open it.
 
 If the upload cannot connect: hold **BOOT**, tap **RST**, release **BOOT**, and upload again.
 
 From a terminal, the same thing is `pio run -t upload`.
+
+Spotify mode is built in only when `src/secrets.h` exists. Without that file you get the games alone, in a smaller firmware.
 
 ## Tuning the games
 
@@ -134,6 +183,8 @@ Each game has its settings at the top of its file, under "difficulty".
 | `src/game_stack.h` | `PERFECT` | How close (in pixels) a drop must be to count as perfect |
 | | `SPEED_START`, `SPEED_GAIN` | Block speed, and how much it grows per block |
 | | `TRAVEL` | How far past the tower the block slides |
+| `src/spotify_mode.h` | `TZ_INFO`, `CLOCK_24H` | Time zone and 12 or 24 hour clock |
+| | `PAUSE_TO_CLOCK_MS` | How long a song stays paused before the clock takes over |
 | `src/main.cpp` | `HOLD_TO_PLAY_MS`, `HOLD_TO_EXIT_MS` | How long a hold must be |
 | | `TFT_SPEED` | Screen data rate. 40000000 is smoother; go back to 27000000 if you see dots. |
 
@@ -155,27 +206,36 @@ flowchart LR
     C0 -->|"I2C"| O
 ```
 
+The diagram shows the arcade. In Spotify mode one core does everything, and the board also talks to Spotify over Wi-Fi.
+
 - **Touch.** An interrupt records the instant the pad is touched, so a tap is never missed while a frame is being drawn. Holds are measured by reading the pin each frame.
 - **No flicker.** Each frame is drawn into memory first (a 320 × 240 picture, about 150 KB), then sent to the TFT.
 - **Only what changed.** The picture is split into 16 × 16 tiles. A tile is sent only if it differs from the last frame, which is much faster than sending the whole screen.
 - **Two cores.** The OLED is drawn by a task on the second core, so the two screens do not slow each other down.
 - **Same speed everywhere.** Movement is based on the time since the last frame, so the games play the same at any frame rate.
 - **Best scores** are stored in the board's flash memory with the `Preferences` library.
+- **Two modes, one at a time.** The game picture buffer and Spotify's Wi-Fi and album covers do not fit in memory together. Choosing Spotify saves that choice and restarts the board, which then starts without the picture buffer. Holding the pad saves the opposite choice and restarts again.
+- **Spotify** is polled every 3 seconds while a track is loaded and every 8 seconds when nothing is playing. The cover is downloaded as a JPEG, decoded straight onto the TFT, and its average colour picks the face's mood.
 
 ### Project layout
 
 ```
 desk-buddy-arcade/
-├── platformio.ini         board and library settings
+├── platformio.ini             board and library settings
 ├── README.md
 ├── CONTRIBUTING.md
 ├── LICENSE
-├── docs/                  pictures for this README
-└── src/
-    ├── main.cpp           hardware, touch pad, menu, screen updates
-    ├── game_flappy.h      Flappy Buddy
-    ├── game_dino.h        Dino Run
-    └── game_stack.h       Stack Tower
+├── docs/                      pictures for this README
+├── src/
+│   ├── main.cpp               hardware, touch pad, menu, screen updates
+│   ├── game_flappy.h          Flappy Buddy
+│   ├── game_dino.h            Dino Run
+│   ├── game_stack.h           Stack Tower
+│   ├── spotify_mode.h         Spotify display, mood face and idle clock
+│   ├── secrets.example.h      template to copy
+│   └── secrets.h              your values, not committed
+└── tools/
+    └── get_spotify_token.py   one-time Spotify login
 ```
 
 ## Adding a game
@@ -191,7 +251,7 @@ Each game is one header file inside its own `namespace`, so games can reuse name
 
 `dt` is the time since the last frame in seconds. `tap` is true on the frame after the pad was touched.
 
-To add one, copy the game closest to your idea, rename its namespace, then in `src/main.cpp` add it to the `#include` list, the `Mode` list, `NAMES`, `GAMES`, and the places where the other games are called. The menu also needs a preview picture for the new card, and room for it: three cards fill the screen at the current size. See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
+To add one, copy the game closest to your idea, rename its namespace, then in `src/main.cpp` add it to the `#include` list, the `Mode` list, `NAMES` and `ITEMS`, and the places where the other games are called. Keep Spotify as the last card and update `SPOTIFY_ITEM` to match. The new card also needs a picture in `drawPreview`. The menu slides, so it has room for any number of cards. See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 
 ## Troubleshooting
 
@@ -202,6 +262,13 @@ To add one, copy the game closest to your idea, rename its namespace, then in `s
 | One touch acts as "on", the next as "off" | The pad is in toggle mode, set by a solder jumper on the module |
 | Taps react slightly late | Normal for this pad, more so on the first touch after a pause. Tap a little early. |
 | Holding never returns to the menu | Some pads switch off during a long press. Lower `HOLD_TO_EXIT_MS`. |
+| SPOTIFY card says "Needs setup" | `src/secrets.h` is missing or still has the template values. Fill it in and upload again. |
+| "Wi-Fi failed" | Wrong name or password, or a 5 GHz-only network |
+| "Spotify login failed" | See the serial monitor. `invalid_client`: wrong ID or secret. `invalid_grant`: refresh token wrong, cut off or expired; run the login script again. |
+| HTTP 403 in the serial monitor | Add your Spotify account under **User Management** in the dashboard app |
+| Clock says "Nothing playing on Spotify" while music plays | Different Spotify account, or a private session |
+| Clock shows the wrong hour | Set `TZ_INFO` to your time zone |
+| Board always starts in Spotify mode | That is the saved mode. Hold the touch pad for 1.3 seconds to return to the arcade. |
 | Red TFT at power on | Not enough memory for the picture buffer. Use an ESP32-S3; smaller chips may not fit it. |
 | Random dots on the TFT | Jumper wires too long for the data rate. Lower `TFT_SPEED`. |
 | TFT is white | Backlight is on but data is not arriving. Check CS, DC, RESET, SDI, SCK. |
@@ -214,7 +281,13 @@ To add one, copy the game closest to your idea, rename its namespace, then in `s
 - **One button.** Games must work with tap and hold only. The dino cannot duck.
 - **No sound.**
 - **Touch pads react a little late.** The games are tuned to be forgiving, but they are not as tight as with a real button.
-- **Three games fill the menu.** A fourth needs a new menu layout.
+- **Switching to or from Spotify restarts the board**, so a game in progress is lost.
+- **No controls in Spotify mode.** The pad only exits; it cannot play, pause or skip.
+- **TLS certificates are not verified** in Spotify mode (`setInsecure`), so someone in control of your network could intercept the Spotify credentials. Acceptable on a home network you trust; do not use it on public Wi-Fi.
+- **Secrets are compiled in.** Changing Wi-Fi or tokens means editing `secrets.h` and uploading again.
+- **Latin text only.** Song titles in other scripts show as `?`.
+- **Refresh tokens can expire.** If login starts failing, run the login script again.
+- **Depends on Spotify's developer rules**, which limit a development app to a handful of users and can change.
 
 ## Contributing
 
@@ -224,4 +297,4 @@ New games, fixes and ideas are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Released under the [MIT License](LICENSE). The libraries it uses have their own licenses.
 
-This is a hobby project. Flappy Buddy, Dino Run and Stack Tower are original code and drawings inspired by well-known games. The project is not affiliated with or endorsed by the makers of those games.
+This is a hobby project. Flappy Buddy, Dino Run and Stack Tower are original code and drawings inspired by well-known games. The project is not affiliated with or endorsed by the makers of those games, or by Spotify.

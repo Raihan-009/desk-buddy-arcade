@@ -9,7 +9,8 @@
 .vscode/launch.json
 .vscode/ipch
 
-# Never needed by this project, ignored as a precaution
+# Private values for Spotify mode: Wi-Fi password, Spotify credentials
+src/secrets.h
 secrets.h
 .env
 .env.*

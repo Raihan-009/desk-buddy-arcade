@@ -1,8 +1,9 @@
-// Desk Buddy Arcade: pick a game with the touch pad.
-//   Menu:    tap = next game, hold = play
-//   In game: tap = flap or jump, hold = back to the menu
-// TFT = menu and game, OLED = score, best score and a face that reacts.
-// The games live in game_flappy.h, game_dino.h and game_stack.h.
+// Desk Buddy Arcade: pick a game, or Spotify, with the touch pad.
+//   Menu:    tap = next, hold = open
+//   In game: tap = flap, jump or drop, hold = back to the menu
+//   Spotify: hold = back to the menu
+// TFT = menu, game or the song playing. OLED = score or mood face.
+// The games live in game_flappy.h, game_dino.h and game_stack.h; Spotify is in spotify_mode.h.
 #include <Arduino.h>
 #include <SPI.h>
 #include <Wire.h>
@@ -10,6 +11,19 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_ILI9341.h>
 #include <U8g2lib.h>
+
+// Spotify is built in only when src/secrets.h exists. The games work without it.
+#if !defined(NO_SPOTIFY) && __has_include("secrets.h")
+  #include <WiFi.h>
+  #include <WiFiClientSecure.h>
+  #include <HTTPClient.h>
+  #include <ArduinoJson.h>
+  #include <JPEGDEC.h>
+  #include "secrets.h"
+  #define HAS_SPOTIFY 1
+#else
+  #define HAS_SPOTIFY 0
+#endif
 
 // ---------- pins ----------
 #define TFT_SCK   12
@@ -26,35 +40,70 @@
 
 const uint32_t HOLD_TO_PLAY_MS = 700, HOLD_TO_EXIT_MS = 1300;
 
-// ---------- shared by the menu and the games ----------
+// ---------- shared by the menu, the games and Spotify ----------
 Adafruit_ILI9341 tft(&SPI, TFT_DC, TFT_CS, TFT_RST);
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
-GFXcanvas16 cv(320, 240);                            // the picture is built here first, so no flicker
+Preferences bootPrefs;
+
+// The games draw each frame into this picture first, so there is no flicker.
+// It is only created in arcade mode: Spotify needs that memory for Wi-Fi and album covers.
+GFXcanvas16* canvas = nullptr;
+#define cv (*canvas)
 
 uint16_t rgb(int r, int g, int b) {
   r = constrain(r, 0, 255);  g = constrain(g, 0, 255);  b = constrain(b, 0, 255);
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
+// ---------- touch ----------
+volatile bool     tapped = false;                    // set the instant the pad is touched
+volatile uint32_t lastTap = 0, padDownAt = 0;
+void IRAM_ATTR onTouch() {
+  uint32_t t = millis();
+  padDownAt = t ? t : 1;
+  if (t - lastTap > 70) { tapped = true; lastTap = t; }
+}
+
+// ---------- switching between the arcade and Spotify ----------
+// The board restarts to switch, so each mode gets all the memory to itself.
+// The choice is saved, so after a power cut it comes back in the same mode.
+bool spotifyBoot = false;                            // this start is in Spotify mode
+bool spotifyConfigured = false;                      // secrets.h exists and has been filled in
+
+void restartInto(bool spotify, const char* message) {
+  bootPrefs.putBool("spotify", spotify);
+  tft.fillScreen(ILI9341_BLACK);
+  tft.setTextSize(2);
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setCursor(14, 110);
+  tft.print(message);
+  delay(400);
+  ESP.restart();
+}
+
+// Called often while in Spotify mode: a long hold goes back to the arcade
+void checkExitHold() {
+  uint32_t down = padDownAt;
+  if (down && digitalRead(PAD_PIN) && millis() - down > HOLD_TO_EXIT_MS) restartInto(false, "Back to the arcade...");
+}
+
 #include "game_flappy.h"
 #include "game_dino.h"
 #include "game_stack.h"
-
-// ---------- touch ----------
-volatile bool     tapped = false;                    // set the instant the pad is touched
-volatile uint32_t lastTap = 0;
-void IRAM_ATTR onTouch() {
-  uint32_t t = millis();
-  if (t - lastTap > 70) { tapped = true; lastTap = t; }
-}
+#if HAS_SPOTIFY
+  #include "spotify_mode.h"
+#endif
 
 // ---------- menu ----------
 enum Mode { MENU, FLAPPY, DINO, STACK };
 volatile Mode mode = MENU;
-const int GAMES = 3;
-volatile int  choice = 0;                            // which card is picked
-const char* const NAMES[] = {"FLAPPY", "DINO RUN", "STACK"};
+const int ITEMS = 4, SPOTIFY_ITEM = 3;
+const char* const NAMES[] = {"FLAPPY", "DINO RUN", "STACK", "SPOTIFY"};
+volatile int choice = 0;                             // which card is picked
+volatile int menuLook = 0;                           // the OLED eyes follow the sliding cards
+float    scroll = 0;                                 // card position, chases "choice"
 uint32_t heldMs = 0;                                 // how long the pad has been held
+uint32_t noticeUntil = 0;                            // shows the "not set up" message
 
 void menuText(const char* s, int cx, int y, int size, uint16_t color) {
   cv.setTextSize(size);
@@ -63,7 +112,65 @@ void menuText(const char* s, int cx, int y, int size, uint16_t color) {
   cv.print(s);
 }
 
-void drawMenu() {
+// The picture on a card, 92 x 84 pixels. "on" = this card is picked, so it moves.
+void drawPreview(int i, int x, int y, bool on, uint32_t t) {
+  const int w = 92, h = 84;
+  if (i == 0) {                                      // Flappy
+    cv.fillRoundRect(x, y, w, h, 7, rgb(90, 185, 240));
+    cv.fillRect(x, y + h - 15, w, 9, rgb(105, 190, 70));
+    cv.fillRoundRect(x, y + h - 9, w, 9, 5, rgb(222, 200, 130));
+    cv.fillCircle(x + 14, y + 18, 6, 0xFFFF);  cv.fillCircle(x + 23, y + 15, 8, 0xFFFF);  cv.fillCircle(x + 32, y + 18, 6, 0xFFFF);
+    for (int k = 0; k < 2; k++) {
+      int py = k ? y + 56 : y, ph = k ? h - 56 - 13 : 22, cap = k ? py : py + ph - 7;
+      cv.fillRect(x + 62, py, 20, ph, rgb(70, 170, 70));
+      cv.fillRect(x + 65, py, 4, ph, rgb(150, 225, 110));
+      cv.fillRect(x + 59, cap, 26, 7, rgb(40, 120, 50));
+    }
+    int by = y + 40 + (on ? (int)(sinf(t / 150.0f) * 6) : 0);
+    cv.fillCircle(x + 34, by, 10, rgb(50, 35, 25));
+    cv.fillCircle(x + 34, by, 9, rgb(255, 205, 50));
+    cv.fillTriangle(x + 41, by - 1, x + 41, by + 5, x + 50, by + 2, rgb(255, 110, 40));
+    cv.fillCircle(x + 38, by - 3, 4, 0xFFFF);  cv.fillCircle(x + 39, by - 3, 2, 0);
+    cv.fillTriangle(x + 26, by, x + 35, by, x + 29, by + ((on && (t / 150) % 2) ? -7 : 7), 0xFFFF);
+  } else if (i == 1) {                               // Dino
+    uint16_t ink = rgb(83, 83, 83);
+    cv.fillRoundRect(x, y, w, h, 7, rgb(247, 247, 247));
+    cv.drawFastHLine(x + 4, y + 68, w - 8, ink);
+    for (int k = 0; k < 5; k++) cv.drawFastHLine(x + 8 + k * 17, y + 73 + (k * 5) % 6, 4, ink);
+    cv.fillRoundRect(x + 56, y + 14, 26, 6, 3, rgb(205, 205, 205));
+    int hop = on ? (int)(fabsf(sinf(t / 260.0f)) * 14) : 0;
+    dino::sprite(dino::DINO, 18, x + 6, y + 26 - hop, ink);
+    dino::sprite(dino::LEGS[on && !hop ? 1 + (t / 120) % 2 : 0], 4, x + 6, y + 62 - hop, ink);
+    cv.fillRoundRect(x + 70, y + 40, 6, 30, 3, ink);                       // cactus
+    cv.fillRoundRect(x + 63, y + 47, 4, 11, 2, ink);  cv.fillRect(x + 63, y + 55, 9, 3, ink);
+    cv.fillRoundRect(x + 79, y + 43, 4, 11, 2, ink);  cv.fillRect(x + 74, y + 51, 9, 3, ink);
+  } else if (i == 2) {                               // Stack
+    cv.fillRoundRect(x, y, w, h, 7, rgb(30, 24, 60));
+    const int offsets[] = {0, 3, -2, 4, 1};
+    for (int k = 0; k < 5; k++)
+      stack::drawBlock(x + 22 + offsets[k] + k, y + 70 - k * 11, 44 - k * 3, 10, k * 3);
+    int slide = on ? (int)(sinf(t / 240.0f) * 20) : 12;
+    stack::drawBlock(x + 28 + slide, y + 14, 32, 10, 15);
+  } else {                                           // Spotify: a small "now playing" screen
+    uint16_t green = rgb(30, 215, 96);
+    cv.fillRoundRect(x, y, w, h, 7, rgb(16, 20, 24));
+    cv.fillRoundRect(x + 8, y + 9, 38, 38, 5, green);                      // album cover with a note
+    cv.fillCircle(x + 20, y + 36, 4, 0);  cv.fillCircle(x + 34, y + 32, 4, 0);
+    cv.fillRect(x + 22, y + 18, 2, 18, 0);  cv.fillRect(x + 36, y + 14, 2, 18, 0);
+    for (int k = 0; k < 3; k++) cv.drawLine(x + 22, y + 18 + k, x + 37, y + 14 + k, 0);
+    cv.fillRoundRect(x + 52, y + 13, 32, 5, 2, 0xFFFF);                    // title and artist
+    cv.fillRoundRect(x + 52, y + 23, 22, 4, 2, rgb(140, 150, 160));
+    for (int k = 0; k < 5; k++) {                                          // dancing bars
+      int bar = on ? 4 + (int)(fabsf(sinf(t / 170.0f + k * 1.3f)) * 13) : 5 + (k * 7) % 9;
+      cv.fillRect(x + 53 + k * 6, y + 47 - bar, 4, bar, green);
+    }
+    int played = on ? (t / 60) % 76 : 30;                                  // progress bar
+    cv.fillRoundRect(x + 8, y + 62, 76, 5, 2, rgb(70, 78, 86));
+    cv.fillRoundRect(x + 8, y + 62, max(4, played), 5, 2, green);
+  }
+}
+
+void drawMenu(float dt) {
   uint32_t t = millis();
   uint16_t* fb = cv.getBuffer();
   for (int y = 0; y < 240; y++) {
@@ -76,70 +183,55 @@ void drawMenu() {
   menuText("ARCADE", 162, 15, 4, rgb(40, 30, 90));
   menuText("ARCADE", 160, 12, 4, rgb(255, 215, 70));
 
-  for (int i = 0; i < GAMES; i++) {
-    bool on = i == choice;
+  // the cards slide round in a loop; the picked one sits in the middle
+  float gap = choice - scroll;
+  while (gap > ITEMS / 2.0f) gap -= ITEMS;
+  while (gap < -ITEMS / 2.0f) gap += ITEMS;
+  scroll += gap * min(1.0f, 12 * dt);
+  if (fabsf(gap) < 0.01f) scroll = choice;
+  menuLook = constrain((int)(gap * 8), -5, 5);
+
+  for (int i = 0; i < ITEMS; i++) {
+    float place = i - scroll;
+    while (place >= ITEMS / 2.0f) place -= ITEMS;
+    while (place < -ITEMS / 2.0f) place += ITEMS;
     const int w = 92, h = 84;
-    int x = 13 + i * 101, y = on ? 60 - (int)(sinf(t / 180.0f) * 3 + 3) : 64;
+    bool on = i == choice;
+    int x = 114 + lroundf(place * 104), y = on ? 60 - (int)(sinf(t / 180.0f) * 3 + 3) : 64;
+    if (x <= -w - 6 || x >= 326) continue;
     if (on) cv.fillRoundRect(x - 5, y - 5, w + 10, h + 10, 11, rgb(255, 215, 70));
     else    cv.fillRoundRect(x - 2, y - 2, w + 4, h + 4, 9, rgb(70, 80, 130));
-
-    if (i == 0) {                                    // Flappy preview
-      cv.fillRoundRect(x, y, w, h, 7, rgb(90, 185, 240));
-      cv.fillRect(x, y + h - 15, w, 9, rgb(105, 190, 70));
-      cv.fillRoundRect(x, y + h - 9, w, 9, 5, rgb(222, 200, 130));
-      cv.fillCircle(x + 14, y + 18, 6, 0xFFFF);  cv.fillCircle(x + 23, y + 15, 8, 0xFFFF);  cv.fillCircle(x + 32, y + 18, 6, 0xFFFF);
-      for (int k = 0; k < 2; k++) {
-        int py = k ? y + 56 : y, ph = k ? h - 56 - 13 : 22, cap = k ? py : py + ph - 7;
-        cv.fillRect(x + 62, py, 20, ph, rgb(70, 170, 70));
-        cv.fillRect(x + 65, py, 4, ph, rgb(150, 225, 110));
-        cv.fillRect(x + 59, cap, 26, 7, rgb(40, 120, 50));
-      }
-      int by = y + 40 + (on ? (int)(sinf(t / 150.0f) * 6) : 0);
-      cv.fillCircle(x + 34, by, 10, rgb(50, 35, 25));
-      cv.fillCircle(x + 34, by, 9, rgb(255, 205, 50));
-      cv.fillTriangle(x + 41, by - 1, x + 41, by + 5, x + 50, by + 2, rgb(255, 110, 40));
-      cv.fillCircle(x + 38, by - 3, 4, 0xFFFF);  cv.fillCircle(x + 39, by - 3, 2, 0);
-      cv.fillTriangle(x + 26, by, x + 35, by, x + 29, by + ((on && (t / 150) % 2) ? -7 : 7), 0xFFFF);
-    } else if (i == 1) {                             // Dino preview
-      uint16_t ink = rgb(83, 83, 83);
-      cv.fillRoundRect(x, y, w, h, 7, rgb(247, 247, 247));
-      cv.drawFastHLine(x + 4, y + 68, w - 8, ink);
-      for (int k = 0; k < 5; k++) cv.drawFastHLine(x + 8 + k * 17, y + 73 + (k * 5) % 6, 4, ink);
-      cv.fillRoundRect(x + 56, y + 14, 26, 6, 3, rgb(205, 205, 205));
-      int hop = on ? (int)(fabsf(sinf(t / 260.0f)) * 14) : 0;
-      dino::sprite(dino::DINO, 18, x + 6, y + 26 - hop, ink);
-      dino::sprite(dino::LEGS[on && !hop ? 1 + (t / 120) % 2 : 0], 4, x + 6, y + 62 - hop, ink);
-      cv.fillRoundRect(x + 70, y + 40, 6, 30, 3, ink);                     // cactus
-      cv.fillRoundRect(x + 63, y + 47, 4, 11, 2, ink);  cv.fillRect(x + 63, y + 55, 9, 3, ink);
-      cv.fillRoundRect(x + 79, y + 43, 4, 11, 2, ink);  cv.fillRect(x + 74, y + 51, 9, 3, ink);
-    } else {                                         // Stack preview
-      cv.fillRoundRect(x, y, w, h, 7, rgb(30, 24, 60));
-      const int offsets[] = {0, 3, -2, 4, 1};
-      for (int k = 0; k < 5; k++)
-        stack::drawBlock(x + 22 + offsets[k] + k, y + 70 - k * 11, 44 - k * 3, 10, k * 3);
-      int slide = on ? (int)(sinf(t / 240.0f) * 20) : 12;
-      stack::drawBlock(x + 28 + slide, y + 14, 32, 10, 15);
-    }
+    drawPreview(i, x, y, on, t);
 
     char line[20];
     int scores[] = {(int)flappy::best, (int)dino::best, (int)stack::best};
-    menuText(NAMES[i], x + w / 2, 162, 2, on ? 0xFFFF : rgb(130, 140, 190));
-    snprintf(line, sizeof(line), "Best %d", scores[i]);
-    menuText(line, x + w / 2, 184, 1, on ? rgb(255, 215, 70) : rgb(110, 120, 170));
+    if (i == SPOTIFY_ITEM) snprintf(line, sizeof(line), spotifyConfigured ? "Now playing" : "Needs setup");
+    else                   snprintf(line, sizeof(line), "Best %d", scores[i]);
+    menuText(NAMES[i], x + w / 2, 160, 2, on ? 0xFFFF : rgb(130, 140, 190));
+    menuText(line, x + w / 2, 181, 1, on ? rgb(255, 215, 70) : rgb(110, 120, 170));
   }
+  for (int i = 0; i < ITEMS; i++)                    // dots: which card you are on
+    cv.fillCircle(160 + (i * 2 - ITEMS + 1) * 7, 201, i == choice ? 3 : 2, i == choice ? rgb(255, 215, 70) : rgb(90, 100, 150));
 
-  if (heldMs > 120) {                                // bar fills while you hold
+  if (t < noticeUntil) {
+    cv.fillRoundRect(24, 76, 272, 92, 10, rgb(20, 25, 45));
+    cv.drawRoundRect(26, 78, 268, 88, 9, rgb(255, 215, 70));
+    menuText("Spotify is not set up", 160, 90, 2, 0xFFFF);
+    menuText("Copy src/secrets.example.h to", 160, 120, 1, rgb(200, 205, 230));
+    menuText("src/secrets.h, fill it in and upload.", 160, 134, 1, rgb(200, 205, 230));
+    menuText("Steps are in the README.", 160, 148, 1, rgb(200, 205, 230));
+  } else if (heldMs > 120) {                         // bar fills while you hold
     int w = min(200, (int)(200 * heldMs / HOLD_TO_PLAY_MS));
-    cv.drawRoundRect(58, 212, 204, 14, 6, 0xFFFF);
-    cv.fillRoundRect(60, 214, w, 10, 4, rgb(255, 215, 70));
+    cv.drawRoundRect(58, 214, 204, 14, 6, 0xFFFF);
+    cv.fillRoundRect(60, 216, w, 10, 4, rgb(255, 215, 70));
   } else {
-    menuText("Tap = next     Hold = play", 160, 216, 1, 0xFFFF);
+    menuText("Tap = next     Hold = open", 160, 218, 1, 0xFFFF);
   }
 }
 
 void drawMenuOled() {
   uint32_t t = millis();
-  int look = (choice - 1) * 5;                       // eyes point at the chosen card
+  int look = menuLook;
   bool blink = t % 3000 < 130;
   oled.clearBuffer();
   oled.setDrawColor(1);
@@ -218,8 +310,21 @@ void setup() {
   Wire.begin(OLED_SDA, OLED_SCL);
   oled.setBusClock(400000);
   oled.begin();
+  attachInterrupt(digitalPinToInterrupt(PAD_PIN), onTouch, RISING);
 
-  if (!cv.getBuffer()) {
+  bootPrefs.begin("arcade", false);
+#if HAS_SPOTIFY
+  spotifyConfigured = strlen(WIFI_SSID) > 0 && strcmp(WIFI_SSID, "your-wifi-name") != 0 && strlen(SPOTIFY_REFRESH_TOKEN) > 0;
+  spotifyBoot = spotifyConfigured && bootPrefs.getBool("spotify", false);
+  if (spotifyBoot) {
+    Serial.println("Starting in Spotify mode. Hold the touch pad to return to the arcade.");
+    spotify::begin();
+    return;
+  }
+#endif
+
+  canvas = new GFXcanvas16(320, 240);
+  if (!canvas || !cv.getBuffer()) {
     tft.fillScreen(ILI9341_RED);
     Serial.println("Not enough memory for the game screen");
     while (true) delay(1000);
@@ -229,12 +334,18 @@ void setup() {
   flappy::begin();
   dino::begin();
   stack::begin();
-
-  attachInterrupt(digitalPinToInterrupt(PAD_PIN), onTouch, RISING);
   xTaskCreatePinnedToCore(oledTask, "oled", 4096, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
+#if HAS_SPOTIFY
+  if (spotifyBoot) {
+    checkExitHold();
+    spotify::loop();
+    return;
+  }
+#endif
+
   static uint32_t last = micros(), pressedAt = 0;
   static bool wasDown = false, holdUsed = false;     // holdUsed: this hold already did its job
   uint32_t t = micros();
@@ -251,23 +362,25 @@ void loop() {
   wasDown = down;
 
   if (mode == MENU) {
-    if (heldMs >= HOLD_TO_PLAY_MS) {                 // hold = play
+    if (heldMs >= HOLD_TO_PLAY_MS) {                 // hold = open
       holdUsed = true;  heldMs = 0;
+      Serial.printf("Opening %s\n", NAMES[choice]);
       if (choice == 0)      { flappy::enter(); mode = FLAPPY; }
       else if (choice == 1) { dino::enter();   mode = DINO; }
-      else                  { stack::enter();  mode = STACK; }
-      Serial.printf("Starting %s\n", NAMES[choice]);
+      else if (choice == 2) { stack::enter();  mode = STACK; }
+      else if (spotifyConfigured) restartInto(true, "Starting Spotify...");
+      else noticeUntil = millis() + 4000;
     } else {
-      if (quickTap) choice = (choice + 1) % GAMES;            // tap = next
-      drawMenu();
+      if (quickTap) { choice = (choice + 1) % ITEMS; noticeUntil = 0; }   // tap = next
     }
+    if (mode == MENU) drawMenu(dt);
   } else if (heldMs >= HOLD_TO_EXIT_MS) {            // hold in a game = back to the menu
     holdUsed = true;  heldMs = 0;
     mode = MENU;
+    drawMenu(dt);
   }
   if (mode == FLAPPY) flappy::frame(dt, tap);
   if (mode == DINO)   dino::frame(dt, tap);
   if (mode == STACK)  stack::frame(dt, tap);
-  if (mode == MENU && holdUsed) drawMenu();          // first menu frame after leaving a game
   sendFrame();
 }
