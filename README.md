@@ -44,7 +44,7 @@ There is one touch pad. A short tap and a long hold do different things.
 |---|---|---|
 | Menu | Next card | Open the chosen card (0.7 s, a bar fills up) |
 | In a game | Flap, jump or drop | Back to the menu (1.3 s) |
-| In Spotify mode | Nothing | Back to the menu (1.3 s) |
+| In Spotify mode | Play or pause | Back to the menu (1.3 s) |
 
 Notes:
 
@@ -63,6 +63,7 @@ Pick **SPOTIFY** in the menu and the board joins your Wi-Fi and shows what is pl
 
 Things to know:
 
+- **Tap to play or pause.** The change shows at once and Spotify confirms it within a second. If Spotify cannot do it, a short message on the bottom line of the TFT says why.
 - **The board restarts** when you enter or leave Spotify mode. That takes a second or two. It lets each mode use all of the memory.
 - **It remembers the mode.** After a power cut it starts in the mode it was in. Hold the touch pad to go back to the arcade.
 - **Without setup**, the card says "Needs setup" and the games work as normal.
@@ -215,7 +216,7 @@ The diagram shows the arcade. In Spotify mode one core does everything, and the 
 - **Same speed everywhere.** Movement is based on the time since the last frame, so the games play the same at any frame rate.
 - **Best scores** are stored in the board's flash memory with the `Preferences` library.
 - **Two modes, one at a time.** The game picture buffer and Spotify's Wi-Fi and album covers do not fit in memory together. Choosing Spotify saves that choice and restarts the board, which then starts without the picture buffer. Holding the pad saves the opposite choice and restarts again.
-- **Spotify** is polled every 3 seconds while a track is loaded and every 8 seconds when nothing is playing. The cover is downloaded as a JPEG, decoded straight onto the TFT, and its average colour picks the face's mood.
+- **Spotify** is polled every 3 seconds while a track is loaded and every 8 seconds when nothing is playing. A tap sends a play or pause command, then polls again straight away. The cover is downloaded as a JPEG, decoded straight onto the TFT, and its average colour picks the face's mood.
 
 ### Project layout
 
@@ -267,6 +268,9 @@ To add one, copy the game closest to your idea, rename its namespace, then in `s
 | "Spotify login failed" | See the serial monitor. `invalid_client`: wrong ID or secret. `invalid_grant`: refresh token wrong, cut off or expired; run the login script again. |
 | HTTP 403 in the serial monitor | Add your Spotify account under **User Management** in the dashboard app |
 | Clock says "Nothing playing on Spotify" while music plays | Different Spotify account, or a private session |
+| Tap gives "No active device" | Spotify has nothing to resume. Open Spotify on your phone or computer and start a song there. |
+| Tap gives "No permission" | The refresh token was made without playback control. Run the login script again and put the new token in `src/secrets.h`. |
+| Tap gives "Spotify refused" | Playback control needs Spotify Premium, or there is nothing to resume |
 | Clock shows the wrong hour | Set `TZ_INFO` to your time zone |
 | Board always starts in Spotify mode | That is the saved mode. Hold the touch pad for 1.3 seconds to return to the arcade. |
 | Red TFT at power on | Not enough memory for the picture buffer. Use an ESP32-S3; smaller chips may not fit it. |
@@ -282,7 +286,8 @@ To add one, copy the game closest to your idea, rename its namespace, then in `s
 - **No sound.**
 - **Touch pads react a little late.** The games are tuned to be forgiving, but they are not as tight as with a real button.
 - **Switching to or from Spotify restarts the board**, so a game in progress is lost.
-- **No controls in Spotify mode.** The pad only exits; it cannot play, pause or skip.
+- **Play and pause only.** The pad cannot skip tracks or change the volume.
+- **A tap can take a moment.** The board is briefly busy while it asks Spotify what is playing or downloads a cover, and the tap is acted on right after.
 - **TLS certificates are not verified** in Spotify mode (`setInsecure`), so someone in control of your network could intercept the Spotify credentials. Acceptable on a home network you trust; do not use it on public Wi-Fi.
 - **Secrets are compiled in.** Changing Wi-Fi or tokens means editing `secrets.h` and uploading again.
 - **Latin text only.** Song titles in other scripts show as `?`.

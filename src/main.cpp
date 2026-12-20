@@ -1,7 +1,7 @@
 // Desk Buddy Arcade: pick a game, or Spotify, with the touch pad.
 //   Menu:    tap = next, hold = open
 //   In game: tap = flap, jump or drop, hold = back to the menu
-//   Spotify: hold = back to the menu
+//   Spotify: tap = play or pause, hold = back to the menu
 // TFT = menu, game or the song playing. OLED = score or mood face.
 // The games live in game_flappy.h, game_dino.h and game_stack.h; Spotify is in spotify_mode.h.
 #include <Arduino.h>
@@ -57,11 +57,16 @@ uint16_t rgb(int r, int g, int b) {
 
 // ---------- touch ----------
 volatile bool     tapped = false;                    // set the instant the pad is touched
+volatile bool     shortTap = false;                  // set when a quick touch is released (used by Spotify)
 volatile uint32_t lastTap = 0, padDownAt = 0;
-void IRAM_ATTR onTouch() {
+void IRAM_ATTR onTouch() {                           // runs on every touch and every release
   uint32_t t = millis();
-  padDownAt = t ? t : 1;
-  if (t - lastTap > 70) { tapped = true; lastTap = t; }
+  if (digitalRead(PAD_PIN)) {
+    padDownAt = t ? t : 1;
+    if (t - lastTap > 70) { tapped = true; lastTap = t; }
+  } else if (padDownAt && t - padDownAt < 500) {
+    shortTap = true;
+  }
 }
 
 // ---------- switching between the arcade and Spotify ----------
@@ -310,7 +315,7 @@ void setup() {
   Wire.begin(OLED_SDA, OLED_SCL);
   oled.setBusClock(400000);
   oled.begin();
-  attachInterrupt(digitalPinToInterrupt(PAD_PIN), onTouch, RISING);
+  attachInterrupt(digitalPinToInterrupt(PAD_PIN), onTouch, CHANGE);
 
   bootPrefs.begin("arcade", false);
 #if HAS_SPOTIFY
