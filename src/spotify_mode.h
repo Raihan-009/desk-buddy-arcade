@@ -1,7 +1,7 @@
 // Spotify mode: shows what is playing (cover, title, progress), a mood face and an idle clock.
 // Included by main.cpp only when src/secrets.h exists. main.cpp provides the displays
-// (tft, oled), shortTap (a quick touch, which plays or pauses) and checkExitHold(), which
-// returns to the arcade when the pad is held.
+// (tft, oled), shortTaps (quick touches: one plays or pauses, two skip to the next song)
+// and checkExitHold(), which returns to the arcade when the pad is held.
 #pragma once
 
 namespace spotify {
@@ -575,62 +575,84 @@ void hint() {
   tft.setTextSize(1);
   tft.setTextColor(ILI9341_DARKGREY);
   tft.setCursor(14, 222);
-  tft.print("Tap: play or pause     Hold: back to the arcade");
+  tft.print("Tap: play/pause   2 taps: next   Hold: arcade");
 }
 
-// ---------- play / pause with the touch pad ----------
+// ---------- touch pad controls ----------
+#define DOUBLE_TAP_MS 400              // a second tap within this time means "next song"
+
 uint32_t nextPoll = 0;                               // millis() of the next question to Spotify
-uint32_t toastUntil = 0, lastToggle = 0;
+uint32_t toastUntil = 0, lastCommand = 0;
+int      quickPolls = 0;                             // extra fast polls after a command
 
 // a short message on the bottom line of the TFT
-void toast(const char* msg) {
+void toast(const char* msg, uint16_t color = ILI9341_ORANGE) {
   tft.fillRect(0, 226, 320, 14, ILI9341_BLACK);
   tft.setTextSize(1);
-  tft.setTextColor(ILI9341_ORANGE);
+  tft.setTextColor(color);
   tft.setCursor((320 - (int)strlen(msg) * 6) / 2, 229);
   tft.print(msg);
   toastUntil = millis() + 4000;
   Serial.println(msg);
 }
 
-void togglePlayback() {
-  if (millis() - lastToggle < 800) return;           // ignore a double tap
-  lastToggle = millis();
-  if (WiFi.status() != WL_CONNECTED) { toast("No Wi-Fi"); return; }
+// Sends a player command. Returns true if Spotify accepted it; otherwise shows why not.
+bool playerCommand(const char* method, const char* url, const char* label) {
+  lastCommand = millis();
+  if (WiFi.status() != WL_CONNECTED) { toast("No Wi-Fi"); return false; }
   if (accessToken.isEmpty() || (int32_t)(millis() - tokenGoodUntil) > 0) {
-    if (!refreshAccessToken()) { toast("Spotify login failed, see serial monitor"); return; }
+    if (!refreshAccessToken()) { toast("Spotify login failed, see serial monitor"); return false; }
   }
 
-  bool pause = now.hasTrack && now.playing;
   HTTPClient http;
-  http.begin(apiTls, pause ? "https://api.spotify.com/v1/me/player/pause" : "https://api.spotify.com/v1/me/player/play");
+  http.begin(apiTls, url);
   http.addHeader("Authorization", "Bearer " + accessToken);
   http.addHeader("Content-Length", "0");             // Spotify refuses the request without it
-  int code = http.sendRequest("PUT");
+  int code = http.sendRequest(method);
   String body = code >= 400 ? http.getString() : String();
   http.end();
-  Serial.printf("%s -> HTTP %d %s\n", pause ? "Pause" : "Play", code, body.c_str());
+  Serial.printf("%s -> HTTP %d %s\n", label, code, body.c_str());
 
-  if (code == 200 || code == 202 || code == 204) {
-    // show the change at once; the next poll confirms it
-    if (now.hasTrack) {
-      if (pause) now.progressMs += millis() - now.stampedAt;
-      now.stampedAt = millis();
-      now.playing = !pause;
-      pausedSince = millis();
-      react(pause ? DOZE_OFF : WAKE_UP, pause ? 1500 : 1200);
-      if (!clockMode) { drawText(); drawProgress(); }
-    }
-    nextPoll = millis() + 700;
-    return;
-  }
+  nextPoll = millis() + 700;                         // ask Spotify again soon, to show the result
+  if (code == 200 || code == 202 || code == 204) return true;
+
   if (code == 401)      { accessToken = ""; toast("Login expired, tap again"); }
   else if (code == 404) toast("No active device: open Spotify and play a song");
   else if (code == 403 && body.indexOf("scope") >= 0) toast("No permission: run the login script again");
-  else if (code == 403) toast("Spotify refused: Premium needed, or nothing to resume");
+  else if (code == 403) toast("Spotify refused: Premium needed, or nothing to play");
   else if (code == 429) toast("Too many requests, wait a moment");
   else                  toast("Could not reach Spotify");
-  nextPoll = millis() + 1500;
+  return false;
+}
+
+void togglePlayback() {
+  bool pause = now.hasTrack && now.playing;
+  if (!playerCommand("PUT", pause ? "https://api.spotify.com/v1/me/player/pause" : "https://api.spotify.com/v1/me/player/play", pause ? "Pause" : "Play")) return;
+  if (!now.hasTrack) return;
+  // show the change at once; the next poll confirms it
+  if (pause) now.progressMs += millis() - now.stampedAt;
+  now.stampedAt = millis();
+  now.playing = !pause;
+  pausedSince = millis();
+  react(pause ? DOZE_OFF : WAKE_UP, pause ? 1500 : 1200);
+  if (!clockMode) { drawText(); drawProgress(); }
+}
+
+void skipToNext() {
+  if (!playerCommand("POST", "https://api.spotify.com/v1/me/player/next", "Next")) return;
+  toast("Next song...", ILI9341_GREEN);
+  quickPolls = 3;                                    // Spotify takes a moment to switch tracks
+}
+
+// One tap waits a moment in case a second follows; two taps act at once.
+void handleTaps() {
+  uint8_t taps = shortTaps;
+  if (taps == 0 || millis() - lastCommand < 300) { if (taps) shortTaps = 0; return; }
+  if (taps >= 2) { shortTaps = 0; skipToNext(); return; }
+  if (digitalRead(PAD_PIN) || millis() - shortTapAt < DOUBLE_TAP_MS) return;   // a second tap may be coming
+  if (shortTaps >= 2) return;                        // it just arrived; handled next time round
+  shortTaps = 0;
+  togglePlayback();
 }
 
 void begin() {                                       // once, when the board starts in Spotify mode
@@ -662,25 +684,25 @@ void begin() {                                       // once, when the board sta
 
   status("Asking Spotify...", "");
   hint();
-  shortTap = false;                                  // forget touches made while connecting
+  shortTaps = 0;                                     // forget touches made while connecting
 }
 
 void loop() {
   static uint32_t nextBar = 0, nextFace = 0, frame = 0;
   uint32_t t = millis();
 
-  if (shortTap) {                                    // a quick touch: play or pause
-    shortTap = false;
-    togglePlayback();
-    t = millis();
-  }
+  handleTaps();                                      // one tap: play or pause, two taps: next song
+  t = millis();
   if (toastUntil && (int32_t)(t - toastUntil) >= 0) {
     toastUntil = 0;
     tft.fillRect(0, 226, 320, 14, ILI9341_BLACK);
   }
 
   if ((int32_t)(t - nextPoll) >= 0) {
-    if (WiFi.status() == WL_CONNECTED) nextPoll = millis() + pollSpotify();
+    if (WiFi.status() == WL_CONNECTED) {
+      nextPoll = millis() + pollSpotify();
+      if (quickPolls > 0) { quickPolls--; nextPoll = min(nextPoll, (uint32_t)(millis() + 900)); }
+    }
     else { status("Wi-Fi lost", "reconnecting"); WiFi.reconnect(); nextPoll = millis() + 5000; }
   }
   if ((int32_t)(t - nextBar) >= 0) {

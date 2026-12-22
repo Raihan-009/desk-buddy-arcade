@@ -44,7 +44,7 @@ There is one touch pad. A short tap and a long hold do different things.
 |---|---|---|
 | Menu | Next card | Open the chosen card (0.7 s, a bar fills up) |
 | In a game | Flap, jump or drop | Back to the menu (1.3 s) |
-| In Spotify mode | Play or pause | Back to the menu (1.3 s) |
+| In Spotify mode | One tap: play or pause. Two quick taps: next song. | Back to the menu (1.3 s) |
 
 Notes:
 
@@ -63,7 +63,9 @@ Pick **SPOTIFY** in the menu and the board joins your Wi-Fi and shows what is pl
 
 Things to know:
 
-- **Tap to play or pause.** The change shows at once and Spotify confirms it within a second. If Spotify cannot do it, a short message on the bottom line of the TFT says why.
+- **Tap to play or pause.** The board waits 0.4 seconds to see whether a second tap follows, then acts. Spotify confirms the change within a second.
+- **Double tap for the next song.** The new cover and title appear a moment later.
+- **If Spotify cannot do it**, a short message on the bottom line of the TFT says why.
 - **The board restarts** when you enter or leave Spotify mode. That takes a second or two. It lets each mode use all of the memory.
 - **It remembers the mode.** After a power cut it starts in the mode it was in. Hold the touch pad to go back to the arcade.
 - **Without setup**, the card says "Needs setup" and the games work as normal.
@@ -185,6 +187,7 @@ Each game has its settings at the top of its file, under "difficulty".
 | | `SPEED_START`, `SPEED_GAIN` | Block speed, and how much it grows per block |
 | | `TRAVEL` | How far past the tower the block slides |
 | `src/spotify_mode.h` | `TZ_INFO`, `CLOCK_24H` | Time zone and 12 or 24 hour clock |
+| | `DOUBLE_TAP_MS` | How quickly the second tap must follow the first. Lower it for a snappier single tap. |
 | | `PAUSE_TO_CLOCK_MS` | How long a song stays paused before the clock takes over |
 | `src/main.cpp` | `HOLD_TO_PLAY_MS`, `HOLD_TO_EXIT_MS` | How long a hold must be |
 | | `TFT_SPEED` | Screen data rate. 40000000 is smoother; go back to 27000000 if you see dots. |
@@ -216,7 +219,7 @@ The diagram shows the arcade. In Spotify mode one core does everything, and the 
 - **Same speed everywhere.** Movement is based on the time since the last frame, so the games play the same at any frame rate.
 - **Best scores** are stored in the board's flash memory with the `Preferences` library.
 - **Two modes, one at a time.** The game picture buffer and Spotify's Wi-Fi and album covers do not fit in memory together. Choosing Spotify saves that choice and restarts the board, which then starts without the picture buffer. Holding the pad saves the opposite choice and restarts again.
-- **Spotify** is polled every 3 seconds while a track is loaded and every 8 seconds when nothing is playing. A tap sends a play or pause command, then polls again straight away. The cover is downloaded as a JPEG, decoded straight onto the TFT, and its average colour picks the face's mood.
+- **Spotify** is polled every 3 seconds while a track is loaded and every 8 seconds when nothing is playing. A tap sends a play, pause or next command, then polls again straight away. The cover is downloaded as a JPEG, decoded straight onto the TFT, and its average colour picks the face's mood.
 
 ### Project layout
 
@@ -268,6 +271,7 @@ To add one, copy the game closest to your idea, rename its namespace, then in `s
 | "Spotify login failed" | See the serial monitor. `invalid_client`: wrong ID or secret. `invalid_grant`: refresh token wrong, cut off or expired; run the login script again. |
 | HTTP 403 in the serial monitor | Add your Spotify account under **User Management** in the dashboard app |
 | Clock says "Nothing playing on Spotify" while music plays | Different Spotify account, or a private session |
+| Double tap only pauses | The taps were too far apart. Tap faster, or raise `DOUBLE_TAP_MS`. |
 | Tap gives "No active device" | Spotify has nothing to resume. Open Spotify on your phone or computer and start a song there. |
 | Tap gives "No permission" | The refresh token was made without playback control. Run the login script again and put the new token in `src/secrets.h`. |
 | Tap gives "Spotify refused" | Playback control needs Spotify Premium, or there is nothing to resume |
@@ -286,7 +290,7 @@ To add one, copy the game closest to your idea, rename its namespace, then in `s
 - **No sound.**
 - **Touch pads react a little late.** The games are tuned to be forgiving, but they are not as tight as with a real button.
 - **Switching to or from Spotify restarts the board**, so a game in progress is lost.
-- **Play and pause only.** The pad cannot skip tracks or change the volume.
+- **Three controls only:** play, pause and next. The pad cannot go back a track or change the volume.
 - **A tap can take a moment.** The board is briefly busy while it asks Spotify what is playing or downloads a cover, and the tap is acted on right after.
 - **TLS certificates are not verified** in Spotify mode (`setInsecure`), so someone in control of your network could intercept the Spotify credentials. Acceptable on a home network you trust; do not use it on public Wi-Fi.
 - **Secrets are compiled in.** Changing Wi-Fi or tokens means editing `secrets.h` and uploading again.
