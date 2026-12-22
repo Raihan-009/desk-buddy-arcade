@@ -1,10 +1,10 @@
 # Desk Buddy Arcade
 
-Three small games and a Spotify display on an ESP32-S3, all controlled with a single touch pad. A colour screen shows the game or the song that is playing, and a second screen shows your score or a face whose mood follows the music.
+Four small games and a Spotify display on an ESP32-S3, all controlled with a single touch pad. A colour screen shows the game or the song that is playing, and a second screen shows your score or a face whose mood follows the music.
 
 The games need no Wi-Fi, no account and no setup: wire it, upload it, play. [Spotify mode](#spotify-mode) is optional and takes a few minutes to set up.
 
-![The menu and the three games on the colour screen](docs/tft-screens.png)
+![The menu and the four games on the colour screen](docs/tft-screens.png)
 
 ![The score screen for the menu and each game](docs/oled-screens.png)
 
@@ -33,6 +33,7 @@ The games need no Wi-Fi, no account and no setup: wire it, upload it, play. [Spo
 | **Flappy Buddy** | Tap to flap. Fly through the gaps between the pipes. The scene changes from day to sunset to night every 10 points. | Gaps passed |
 | **Dino Run** | Tap to jump over cacti. Birds appear from 150 points: jump the low ones, stay on the ground for the high ones. Day turns to night every 400 points. | Distance run |
 | **Stack Tower** | A block slides across. Tap to drop it on the tower. Whatever hangs over the edge is cut off. A near-exact drop is "perfect" and cuts nothing; three in a row make the block wider again. | Blocks stacked |
+| **Rocket Dodge** | The rocket never stops flying sideways and bounces off the edges. Tap to turn it round. Dodge the falling rocks and catch the stars. Some rocks are aimed at where you are heading, so flying straight on does not work for long. | 1 per rock dodged, 3 per star |
 
 Every game gets faster as you score. Each keeps its own best score, which is saved on the board and survives power off.
 
@@ -43,7 +44,7 @@ There is one touch pad. A short tap and a long hold do different things.
 | Where | Tap | Hold |
 |---|---|---|
 | Menu | Next card | Open the chosen card (0.7 s, a bar fills up) |
-| In a game | Flap, jump or drop | Back to the menu (1.3 s) |
+| In a game | Flap, jump, drop or turn round | Back to the menu (1.3 s) |
 | In Spotify mode | One tap: play or pause. Two quick taps: next song. | Back to the menu (1.3 s) |
 
 Notes:
@@ -186,6 +187,10 @@ Each game has its settings at the top of its file, under "difficulty".
 | `src/game_stack.h` | `PERFECT` | How close (in pixels) a drop must be to count as perfect |
 | | `SPEED_START`, `SPEED_GAIN` | Block speed, and how much it grows per block |
 | | `TRAVEL` | How far past the tower the block slides |
+| `src/game_rocket.h` | `SHIP_START`, `SHIP_MAX` | Sideways speed of the rocket |
+| | `FALL_START`, `FALL_MAX` | How fast the rocks fall |
+| | `GAP_START`, `GAP_MIN` | Seconds between rocks |
+| | `AIMED`, `STAR_EVERY` | Percent of rocks aimed at your path, and how often a star appears |
 | `src/spotify_mode.h` | `TZ_INFO`, `CLOCK_24H` | Time zone and 12 or 24 hour clock |
 | | `DOUBLE_TAP_MS` | How quickly the second tap must follow the first. Lower it for a snappier single tap. |
 | | `PAUSE_TO_CLOCK_MS` | How long a song stays paused before the clock takes over |
@@ -235,6 +240,7 @@ desk-buddy-arcade/
 │   ├── game_flappy.h          Flappy Buddy
 │   ├── game_dino.h            Dino Run
 │   ├── game_stack.h           Stack Tower
+│   ├── game_rocket.h          Rocket Dodge
 │   ├── spotify_mode.h         Spotify display, mood face and idle clock
 │   ├── secrets.example.h      template to copy
 │   └── secrets.h              your values, not committed
@@ -306,4 +312,4 @@ New games, fixes and ideas are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Released under the [MIT License](LICENSE). The libraries it uses have their own licenses.
 
-This is a hobby project. Flappy Buddy, Dino Run and Stack Tower are original code and drawings inspired by well-known games. The project is not affiliated with or endorsed by the makers of those games, or by Spotify.
+This is a hobby project. Flappy Buddy, Dino Run, Stack Tower and Rocket Dodge are original code and drawings inspired by well-known games. The project is not affiliated with or endorsed by the makers of those games, or by Spotify.
