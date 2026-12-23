@@ -1,9 +1,9 @@
 // Desk Buddy Arcade: pick a game, or Spotify, with the touch pad.
 //   Menu:    tap = next, hold = open
-//   In game: tap = flap, jump, drop or turn, hold = back to the menu
+//   In game: tap = flap, jump, drop, turn or shoot, hold = back to the menu
 //   Spotify: tap = play or pause, double tap = next song, hold = back to the menu
 // TFT = menu, game or the song playing. OLED = score or mood face.
-// The games live in game_flappy.h, game_dino.h, game_stack.h and game_rocket.h; Spotify is in spotify_mode.h.
+// Each game lives in its own game_*.h file; Spotify is in spotify_mode.h.
 #include <Arduino.h>
 #include <SPI.h>
 #include <Wire.h>
@@ -97,15 +97,16 @@ void checkExitHold() {
 #include "game_dino.h"
 #include "game_stack.h"
 #include "game_rocket.h"
+#include "game_hoops.h"
 #if HAS_SPOTIFY
   #include "spotify_mode.h"
 #endif
 
 // ---------- menu ----------
-enum Mode { MENU, FLAPPY, DINO, STACK, ROCKET };
+enum Mode { MENU, FLAPPY, DINO, STACK, ROCKET, HOOPS };
 volatile Mode mode = MENU;
-const int ITEMS = 5, SPOTIFY_ITEM = 4;
-const char* const NAMES[] = {"FLAPPY", "DINO RUN", "STACK", "ROCKET", "SPOTIFY"};
+const int ITEMS = 6, SPOTIFY_ITEM = 5;
+const char* const NAMES[] = {"FLAPPY", "DINO RUN", "STACK", "ROCKET", "HOOPS", "SPOTIFY"};
 volatile int choice = 0;                             // which card is picked
 volatile int menuLook = 0;                           // the OLED eyes follow the sliding cards
 float    scroll = 0;                                 // card position, chases "choice"
@@ -167,6 +168,16 @@ void drawPreview(int i, int x, int y, bool on, uint32_t t) {
     rocket::drawStar(x + 76, y + 58, 7, rgb(255, 225, 80));
     int slide = on ? (int)(sinf(t / 300.0f) * 16) : 0;
     rocket::drawShip(x + 44 + slide, y + 58, on ? (cosf(t / 300.0f) > 0 ? 1 : -1) : 0, t, on);
+  } else if (i == 4) {                               // Hoops
+    cv.fillRoundRect(x, y, w, h, 7, rgb(22, 60, 84));
+    cv.fillRoundRect(x, y + h - 14, w, 14, 5, rgb(196, 132, 64));
+    cv.fillRect(x, y + h - 14, w, 6, rgb(196, 132, 64));
+    hoops::drawHoop(x + 62, y + 34, 26, y + h - 14, false);
+    float u = on ? (t % 1300) / 1300.0f : 0.42f;       // the ball arcs into the hoop, then drops through
+    float fly = min(1.0f, u / 0.8f), drop = max(0.0f, u - 0.8f) / 0.2f;
+    int bx = x + 16 + lroundf(46 * fly), by = y + 58 - lroundf(28 * fly) - lroundf(104 * fly * (1 - fly)) + lroundf(26 * drop);
+    hoops::drawBall(bx, by, 6, u * 9);
+    hoops::drawHoop(x + 62, y + 34, 26, y + h - 14, true);
   } else {                                           // Spotify: a small "now playing" screen
     uint16_t green = rgb(30, 215, 96);
     cv.fillRoundRect(x, y, w, h, 7, rgb(16, 20, 24));
@@ -220,7 +231,7 @@ void drawMenu(float dt) {
     drawPreview(i, x, y, on, t);
 
     char line[20];
-    int scores[] = {(int)flappy::best, (int)dino::best, (int)stack::best, (int)rocket::best};
+    int scores[] = {(int)flappy::best, (int)dino::best, (int)stack::best, (int)rocket::best, (int)hoops::best};
     if (i == SPOTIFY_ITEM) snprintf(line, sizeof(line), spotifyConfigured ? "Now playing" : "Needs setup");
     else                   snprintf(line, sizeof(line), "Best %d", scores[i]);
     menuText(NAMES[i], x + w / 2, 160, 2, on ? 0xFFFF : rgb(130, 140, 190));
@@ -309,6 +320,7 @@ void oledTask(void*) {                               // runs on the other proces
       case DINO:   dino::drawOled(); break;
       case STACK:  stack::drawOled(); break;
       case ROCKET: rocket::drawOled(); break;
+      case HOOPS:  hoops::drawOled(); break;
       default:     drawMenuOled(); break;
     }
     vTaskDelay(pdMS_TO_TICKS(30));
@@ -352,6 +364,7 @@ void setup() {
   dino::begin();
   stack::begin();
   rocket::begin();
+  hoops::begin();
   xTaskCreatePinnedToCore(oledTask, "oled", 4096, nullptr, 1, nullptr, 0);
 }
 
@@ -387,6 +400,7 @@ void loop() {
       else if (choice == 1) { dino::enter();   mode = DINO; }
       else if (choice == 2) { stack::enter();  mode = STACK; }
       else if (choice == 3) { rocket::enter(); mode = ROCKET; }
+      else if (choice == 4) { hoops::enter();  mode = HOOPS; }
       else if (spotifyConfigured) restartInto(true, "Starting Spotify...");
       else noticeUntil = millis() + 4000;
     } else {
@@ -402,5 +416,6 @@ void loop() {
   if (mode == DINO)   dino::frame(dt, tap);
   if (mode == STACK)  stack::frame(dt, tap);
   if (mode == ROCKET) rocket::frame(dt, tap);
+  if (mode == HOOPS)  hoops::frame(dt, tap);
   sendFrame();
 }
